@@ -1,0 +1,127 @@
+#include <ESP8266WiFi.h>
+#include <ESP8266HTTPClient.h>
+#include <ArduinoJson.h>
+#include <DHT.h>
+
+// WiFi credentials
+const char* ssid = "P_Act";
+const char* password = "debghosh01";
+
+// URLs
+const char* controlUrl = "http://campus.debtrixprojects.in/response.php";
+const char* postSensorUrl = "http://campus.debtrixprojects.in/get.php";
+
+// LEDs
+const int LED1 = D5;  // room_1_light
+const int LED2 = D6;  // room_2_light
+const int LED3 = D7;  // room_3_light
+
+// Sensors
+#define DHTPIN D3
+#define DHTTYPE DHT11
+const int motionPin = D4;
+const int flamePin = D2;
+
+DHT dht(DHTPIN, DHTTYPE);
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(LED1, OUTPUT);
+  pinMode(LED2, OUTPUT);
+  pinMode(LED3, OUTPUT);
+  pinMode(motionPin, INPUT);
+  pinMode(flamePin, INPUT);
+
+  digitalWrite(LED1, LOW);
+  digitalWrite(LED2, LOW);
+  digitalWrite(LED3, LOW);
+
+  dht.begin();
+
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected");
+}
+
+void loop() {
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFiClient client;
+    HTTPClient http;
+
+    // === FETCH LED STATES ===
+    http.begin(client, controlUrl);
+    int httpCode = http.GET();
+
+    if (httpCode == HTTP_CODE_OK) {
+      String payload = http.getString();
+      Serial.println("Received JSON:");
+      Serial.println(payload);
+
+      DynamicJsonDocument doc(1024);
+      DeserializationError error = deserializeJson(doc, payload);
+
+      if (!error) {
+        const char* room1 = doc["room_1_light"];
+        const char* room2 = doc["room_2_light"];
+        const char* room3 = doc["room_3_light"];
+
+        digitalWrite(LED1, strcmp(room1, "on") == 0 ? HIGH : LOW);
+        digitalWrite(LED2, strcmp(room2, "on") == 0 ? HIGH : LOW);
+        digitalWrite(LED3, strcmp(room3, "on") == 0 ? HIGH : LOW);
+      } else {
+        Serial.print("JSON parsing error: ");
+        Serial.println(error.c_str());
+      }
+    } else {
+      Serial.print("HTTP GET error: ");
+      Serial.println(httpCode);
+    }
+
+    http.end();
+
+    // === READ SENSORS ===
+    float temp = dht.readTemperature();
+    float humidity = dht.readHumidity();
+    int motion = digitalRead(motionPin);
+    int flame = digitalRead(flamePin);
+
+    Serial.println("Sensor readings:");
+    Serial.print("Temp: "); Serial.println(temp);
+    Serial.print("Humidity: "); Serial.println(humidity);
+    Serial.print("Motion: "); Serial.println(motion);
+    Serial.print("Flame: "); Serial.println(flame);
+
+    // === POST SENSOR DATA ===
+    if (!isnan(temp) && !isnan(humidity)) {
+      http.begin(client, postSensorUrl);
+      http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+
+      String postData = "temp=" + String(temp, 2) +
+                        "&humidity=" + String(humidity, 2) +
+                        "&motion=" + String(motion) +
+                        "&flame=" + String(flame);
+
+      int postCode = http.POST(postData);
+
+      if (postCode == HTTP_CODE_OK) {
+        String response = http.getString();
+        Serial.println("POST success:");
+        Serial.println(response);
+      } else {
+        Serial.print("POST failed, code: ");
+        Serial.println(postCode);
+      }
+
+      http.end();
+    } else {
+      Serial.println("DHT read failed, skipping POST");
+    }
+  }
+
+  delay(5000); // 5s delay between cycles
+}
